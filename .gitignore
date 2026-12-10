@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.venv/
+.workshop-env
+infra/*.json

@@ -31,6 +31,9 @@ param tags ResourceTags
 @description('Container Apps subnet resource ID')
 param containerAppsSubnetId string
 
+@description('Use workload profiles with the delegated Container Apps subnet; disable only for an existing legacy environment with an undelegated subnet')
+param useWorkloadProfiles bool = true
+
 @description('Log Analytics workspace customer ID')
 param logAnalyticsCustomerId string
 
@@ -82,6 +85,14 @@ resource containerAppEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   location: location
   tags: tags
   properties: {
+    ...(useWorkloadProfiles ? {
+      workloadProfiles: [
+        {
+          name: 'Consumption'
+          workloadProfileType: 'Consumption'
+        }
+      ]
+    } : {})
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
@@ -109,6 +120,9 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   }
   properties: {
     environmentId: containerAppEnv.id
+    ...(useWorkloadProfiles ? {
+      workloadProfileName: 'Consumption'
+    } : {})
     configuration: {
       ingress: {
         external: true // External ingress required for APIM to reach the Container App
@@ -130,9 +144,9 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
       secrets: [
         {
           name: 'db-connection-string'
-          // String interpolation matches the original working implementation
+          // Preserve reserved URI characters in credentials.
           #disable-next-line no-hardcoded-secrets
-          value: 'postgresql://${postgresAdminUsername}:${postgresAdminPassword}@${postgresServerFqdn}:5432/${postgresDatabaseName}?sslmode=require'
+          value: 'postgresql://${uriComponent(postgresAdminUsername)}:${uriComponent(postgresAdminPassword)}@${postgresServerFqdn}:5432/${postgresDatabaseName}?sslmode=require'
         }
         {
           name: 'appinsights-connection-string'

@@ -59,16 +59,11 @@ Retrieves APIM URL and subscription key from Azure.
 **Usage:**
 
 ```bash
-chmod +x scripts/get-apim-credentials.sh
-./scripts/get-apim-credentials.sh
+source scripts/workshop-env.sh
+source scripts/get-apim-credentials.sh
 ```
 
-**Output:**
-
-```bash
-export APIM_URL="https://your-apim.azure-api.net"
-export APIM_KEY="your-subscription-key"
-```
+Requires `RESOURCE_GROUP` to identify the original infrastructure group. Exports `APIM_GATEWAY_URL`, `SUBSCRIPTION_KEY`, and their load-test aliases in the current Bash/zsh shell. It never prints or persists the key and never searches unrelated resource groups as a fallback.
 
 ### 2. `load-test.sh`
 
@@ -94,7 +89,7 @@ WORKERS=10 \
 
 - `API_URL` (required): The API endpoint URL
 - `DURATION` (default: 60): Test duration in seconds
-- `RPS` (default: 10): Target requests per second
+- `RPS` (default: 10): Base request rate; `hey -q` is per worker, so inspect the actual aggregate rate
 - `WORKERS` (default: 5): Number of concurrent workers
 
 ### 3. `load-test-apim.sh`
@@ -106,26 +101,27 @@ Load testing via Azure APIM with proper authentication.
 ```bash
 chmod +x scripts/load-test-apim.sh
 
-# First, get credentials
-eval $(./scripts/get-apim-credentials.sh | grep export)
+# With current credentials already loaded in the terminal, export them to child processes.
+export APIM_URL="$APIM_GATEWAY_URL" APIM_KEY="$SUBSCRIPTION_KEY"
 
 # Then run load test
-./scripts/load-test-apim.sh
+./scripts/load-test-apim.sh --duration 900
 
 # Or in one command
 APIM_URL="https://your-apim.azure-api.net" \
 APIM_KEY="your-subscription-key" \
-DURATION=90 \
 RPS=15 \
 WORKERS=8 \
-./scripts/load-test-apim.sh
+./scripts/load-test-apim.sh --duration 90
 ```
+
+If the key is missing, use the [credential retrieval and health-check steps](../exercises/part2-troubleshooting.md) before running the test. Do not print the key, paste it into chat, or commit it to source control.
 
 **Parameters:**
 
-- `APIM_URL` (required): APIM gateway URL
-- `APIM_KEY` (required): APIM subscription key
-- `DURATION` (default: 60): Test duration in seconds
+- `APIM_URL` or `APIM_GATEWAY_URL` (required, exported): APIM gateway URL without the API path
+- `APIM_KEY` or `SUBSCRIPTION_KEY` (required, exported): APIM subscription key
+- `--duration N` or positional `N` (default: 900): Test duration in seconds
 - `RPS` (default: 10): Target requests per second
 - `WORKERS` (default: 5): Number of concurrent workers
 
@@ -137,16 +133,16 @@ The `load-test-apim.sh` script runs 4 different test scenarios:
 
 Creates new items via `POST /items`
 
-- Duration: Configurable (default 60s)
+- Duration: Configurable (default 900s)
 - RPS: Configurable (default 10)
 - Headers: APIM subscription key
-- Body: `{"name":"LoadTest Item via APIM","quantity":100}`
+- Body: `{"name":"LoadTest Item","price":1.0,"quantity":100}`
 
 ### Test 2: GET List Requests
 
 Retrieves all items via `GET /items`
 
-- Duration: Configurable (default 60s)
+- Duration: Configurable (default 900s)
 - RPS: Configurable (default 10)
 - Headers: APIM subscription key
 
@@ -176,25 +172,22 @@ Burst of concurrent requests to test peak load handling:
 chmod +x scripts/*.sh
 
 # 2. Get APIM credentials
-./scripts/get-apim-credentials.sh
-
-# 3. Export the credentials
-export APIM_URL="https://srepeter11-dev-apim-k7irm5zhslxac.azure-api.net"
-export APIM_KEY="your-actual-key-here"
+source scripts/workshop-env.sh
+source scripts/get-apim-credentials.sh
 
 # 4. Run a light load test (60s, 10 RPS)
-./scripts/load-test-apim.sh
+./scripts/load-test-apim.sh --duration 60
 
 # 5. Run a heavier load test (120s, 30 RPS, 15 workers)
-DURATION=120 RPS=30 WORKERS=15 ./scripts/load-test-apim.sh
+RPS=30 WORKERS=15 ./scripts/load-test-apim.sh --duration 120
 
 # 6. Run a spike test
-DURATION=30 RPS=50 WORKERS=20 ./scripts/load-test-apim.sh
+RPS=50 WORKERS=20 ./scripts/load-test-apim.sh --duration 30
 ```
 
 ## Reading Results
 
-Each test saves results to `/tmp/loadtest-apim-*.txt`. The output includes:
+Each test saves results to a unique `loadtest-apim.*` directory under `$TMPDIR` (default `/tmp`), printed at completion. Concurrent runs do not overwrite each other's files. The script waits for all workers; Ctrl+C stops them. A nonzero load-generator exit fails the script, but HTTP error responses must still be checked in the status-code summary. The output includes:
 
 - **Status code distribution**: HTTP response codes (200, 201, 404, 500, etc.)
 - **Requests/sec**: Actual achieved request rate
@@ -238,21 +231,21 @@ These scripts can be integrated into CI/CD pipelines:
     APIM_KEY: ${{ secrets.APIM_KEY }}
   run: |
     chmod +x scripts/load-test-apim.sh
-    DURATION=30 RPS=20 ./scripts/load-test-apim.sh
+    RPS=20 ./scripts/load-test-apim.sh --duration 30
 ```
 
 ## Troubleshooting
 
 ### `hey` command not found
 
-Install `hey` using the instructions in Prerequisites, or ensure Docker is installed for the fallback.
+Install `hey` using the instructions in Prerequisites. This script has no Docker fallback.
 
 ### APIM authentication errors (401)
 
 Verify your APIM subscription key:
 
 ```bash
-./scripts/get-apim-credentials.sh
+source scripts/get-apim-credentials.sh
 ```
 
 ### Low actual RPS vs target RPS
@@ -269,7 +262,7 @@ Try increasing `WORKERS` to allow more concurrent connections.
 Ensure the APIM URL is correct and accessible:
 
 ```bash
-curl -H "Ocp-Apim-Subscription-Key: $APIM_KEY" "$APIM_URL/items"
+curl --fail-with-body --show-error -H "Ocp-Apim-Subscription-Key: $APIM_KEY" "${APIM_URL%/}/api/health"
 ```
 
 ## Alternative Tools

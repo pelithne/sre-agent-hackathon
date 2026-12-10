@@ -19,7 +19,13 @@ import { MonitoringConfig, NamingConfig, ResourceTags } from './types.bicep'
 param location string
 
 @description('Monitoring configuration settings')
-param monitoringConfig MonitoringConfig
+param monitoringConfig MonitoringConfig = {
+  logRetentionDays: 30
+  applicationType: 'web'
+  requestSource: 'rest'
+  flowType: 'Bluefield'
+  samplingPercentage: 100
+}
 
 @description('Naming configuration')
 param namingConfig NamingConfig
@@ -98,8 +104,10 @@ output appInsightsName string = appInsights.name
 @description('Application Insights instrumentation key (contains sensitive data)')
 output appInsightsInstrumentationKey string = appInsights.properties.InstrumentationKey
 
-@description('Log Analytics workspace shared key (contains sensitive data)')  
+@description('Log Analytics workspace shared key (contains sensitive data)')
+@secure()
 output logAnalyticsSharedKey string = logAnalytics.listKeys().primarySharedKey
 
 @description('Application Insights connection string (contains sensitive data)')
+@secure()
 output appInsightsConnectionString string = appInsights.properties.ConnectionString

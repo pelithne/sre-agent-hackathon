@@ -22,6 +22,7 @@ If you're in a new terminal session, reload the environment variables from Part 
 ```bash
 # Load the workshop environment helper and variables
 source scripts/workshop-env.sh
+source scripts/get-apim-credentials.sh
 
 # This will automatically:
 # - Load all saved variables from ~/.workshop-env
@@ -36,7 +37,7 @@ If variables are missing, you can manually set them:
 set_var "BASE_NAME" "sre<your-initials>"
 set_var "RESOURCE_GROUP" "${BASE_NAME}-workshop"
 set_var "APIM_GATEWAY_URL" "<your-apim-gateway-url>"
-set_var "SUBSCRIPTION_KEY" "<your-subscription-key>"
+source scripts/get-apim-credentials.sh
 
 # Verify all required variables are set
 verify_vars
@@ -77,6 +78,7 @@ az provider register --namespace "Microsoft.App"
 
 4. Click **Choose resource groups**
 5. Search for and select your workshop resource group (`${BASE_NAME}-workshop`)
+   - If using the regional fallback, also include `$APPS_RESOURCE_GROUP` for its app, alerts and dedicated monitoring.
 6. Click **Save**
 7. Click **Create**
 
@@ -100,7 +102,7 @@ Open the Chaos Engineering Dashboard to simulate failures:
 # Get the Container App URL
 CONTAINER_APP_URL=$(az containerapp show \
   --name ${BASE_NAME}-dev-api \
-  --resource-group $RESOURCE_GROUP \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
   --query "properties.configuration.ingress.fqdn" -o tsv)
 
 echo "Chaos Dashboard: https://${CONTAINER_APP_URL}/admin/chaos"
@@ -146,7 +148,7 @@ Monitor the CPU utilization as it increases:
 az monitor metrics list \
   --resource $(az containerapp show \
     --name ${BASE_NAME}-dev-api \
-    --resource-group $RESOURCE_GROUP \
+    --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
     --query id -o tsv) \
   --metric "UsageNanoCores" \
   --start-time $(date -u -d '10 minutes ago' '+%Y-%m-%dT%H:%M:%S') \
@@ -254,12 +256,39 @@ hey -version
 
 Before introducing any faults, start a 15-minute load test to establish baseline traffic:
 
+The script runs as a child process, so the APIM gateway URL and subscription key must be **exported**, not just assigned in your terminal. If they are already set and current, run `export APIM_GATEWAY_URL SUBSCRIPTION_KEY`. Otherwise, retrieve them from the original infrastructure resource group (not the North Europe app group). This captures the key without printing it or saving it in the workshop environment file:
+
 ```bash
-# Start load test (runs in background for 15 minutes)
+APIM_NAME=$(az apim list --resource-group "$RESOURCE_GROUP" \
+  --query "[0].name" --output tsv) &&
+APIM_ID=$(az apim show --resource-group "$RESOURCE_GROUP" --name "$APIM_NAME" \
+  --query id --output tsv) &&
+APIM_GATEWAY_URL=$(az apim show --resource-group "$RESOURCE_GROUP" --name "$APIM_NAME" \
+  --query gatewayUrl --output tsv) &&
+SUBSCRIPTION_KEY=$(az rest --method post \
+  --url "https://management.azure.com${APIM_ID}/subscriptions/master/listSecrets?api-version=2024-05-01" \
+  --query primaryKey --output tsv) &&
+export APIM_GATEWAY_URL SUBSCRIPTION_KEY
+```
+
+Verify the gateway and key with one health request before generating load:
+
+```bash
+curl --fail-with-body --show-error --connect-timeout 10 --max-time 30 \
+  -H "Ocp-Apim-Subscription-Key: $SUBSCRIPTION_KEY" \
+  "${APIM_GATEWAY_URL%/}/api/health"
+```
+
+Require a healthy response before continuing. If you have older `APIM_URL` or `APIM_KEY` aliases, the script prefers those aliases. Synchronize them with the current values, then start the load test in a separate terminal:
+
+```bash
+export APIM_URL="$APIM_GATEWAY_URL" APIM_KEY="$SUBSCRIPTION_KEY"
 ./scripts/load-test-apim.sh --duration 900
 ```
 
-> **Note**: The load test generates a traffic mix (POST 40%, GET list 30%, GET item 20%, DELETE 10%) at around 10 requests/second. 
+The script stays in the foreground while its load-generator workers run concurrently. Wait for its summary before closing the terminal. The test creates and deletes workshop data; do not point it at a production API.
+
+> **Note**: The load test uses weights of POST 40%, GET list 30%, GET item 20%, DELETE 10%. `hey -q` applies per worker, so these are approximate weights rather than an exact total of 10 requests/second. Start with low `RPS`/`WORKERS`, inspect actual achieved rates and response codes, and expect 404s when the fixed GET/DELETE item IDs do not exist.
 
 ### Step 2: Enable Multiple Faults
 
@@ -285,7 +314,7 @@ You can verify faults are active:
 ```bash
 # Quick manual test to see errors
 curl -s -H "Ocp-Apim-Subscription-Key: $SUBSCRIPTION_KEY" \
-  "$APIM_GATEWAY_URL/api/items" | jq '.'
+  "$APIM_GATEWAY_URL/api/api/items" | jq '.'
 ```
 
 Run this several times—you should see a mix of:

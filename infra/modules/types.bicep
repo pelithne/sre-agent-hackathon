@@ -53,6 +53,9 @@ type DatabaseConfig = {
   @description('PostgreSQL server SKU')
   sku: string
 
+  @description('PostgreSQL compute tier')
+  tier: 'Burstable' | 'GeneralPurpose' | 'MemoryOptimized'
+
   @description('Storage size in MB')
   storageSizeGB: int
 

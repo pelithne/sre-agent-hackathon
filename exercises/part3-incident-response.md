@@ -20,6 +20,7 @@ If you're in a new terminal session, load your workshop environment:
 ```bash
 # Load the workshop environment helper and variables
 source scripts/workshop-env.sh
+source scripts/get-apim-credentials.sh
 
 # Verify all required variables are set
 verify_vars
@@ -44,9 +45,9 @@ By the end of this exercise, you will:
 
 Set up alerts to notify you when your application experiences issues before users complain.
 
-### Step 1: Create Action Group
+### Step 1: Optional Email Action Group
 
-Action groups define who gets notified and how when an alert fires.
+SRE Agent scans Azure Monitor alerts directly; an action group is not required for investigation. Create one only if you also want email notifications, replacing the email placeholder:
 
 ```bash
 # Create an action group with email notification
@@ -57,60 +58,56 @@ az monitor action-group create \
   --action email Admin your-email@example.com
 ```
 
-### Step 2: Create CPU Alert for Container App
+### Step 2: Deploy CPU and Memory Alerts
 
-Create the alert:
+Deploy [alerts.bicep](../infra/alerts.bicep) into the app's resource group. This creates both enabled Sev1 rules idempotently; no app or database credential is needed.
 
 ```bash
 # Get Container App resource ID and persist it
 CONTAINER_APP_ID=$(az containerapp show \
   --name ${BASE_NAME}-dev-api \
-  --resource-group $RESOURCE_GROUP \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
   --query id -o tsv)
 
 # Save it for future use
 set_var CONTAINER_APP_ID "$CONTAINER_APP_ID"
 
-# Create CPU alert using percentage (Preview)
-az monitor metrics alert create \
-  --name "High-CPU-Container-App" \
-  --resource-group $RESOURCE_GROUP \
-  --scopes $CONTAINER_APP_ID \
-  --condition "avg CpuPercentage > 80" \
-  --window-size 1m \
-  --evaluation-frequency 1m \
-  --action "SRE-Workshop-Alerts" \
-  --description "Container App CPU usage above 80%"
+CPU_ALERT_NAME="High-CPU-Container-App-NEU-70"
+MEMORY_ALERT_NAME="High-Memory-Container-App-NEU-80"
+
+az deployment group create \
+  --name "app-alerts-$(date +%Y%m%d-%H%M%S)" \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
+  --template-file infra/alerts.bicep \
+  --parameters baseName="$BASE_NAME" \
+  --confirm-with-what-if
 ```
 
-### Step 3: Create Memory Alert
+`CpuPercentage` is a percentage, not `UsageNanoCores`. The rule fires when any replica's one-minute average is strictly greater than 70%, and evaluates every minute. Azure Monitor severity `1` is **Sev1 / Error**, used here for high severity; `0` is Critical and `2` is Warning.
 
-```bash
-# Create Memory alert using percentage (Preview)
-az monitor metrics alert create \
-  --name "High-Memory-Container-App" \
-  --resource-group $RESOURCE_GROUP \
-  --scopes $CONTAINER_APP_ID \
-  --condition "avg MemoryPercentage > 80" \
-  --window-size 1m \
-  --evaluation-frequency 1m \
-  --action "SRE-Workshop-Alerts" \
-  --description "Container App memory usage above 80%"
-```
+For email notifications, rerun the deployment with `--parameters actionGroupIds='["<full-action-group-resource-id>"]'`. Include that parameter on later deployments to retain notifications. The stable alert titles retain `NEU` for compatibility with the response plans from this workshop; the actual scope is always the app in the deployment resource group. If you override the title parameters, update the response plans to match.
 
+Creating enabled alert rules alone does not create incidents or prove the response plans work. These percentage metrics are currently Preview and must be supported by Container Apps in your target region; deployment errors must not be bypassed with metric validation disabled.
+
+### Step 3: Confirm Memory Alert Settings
+
+The same template creates `High-Memory-Container-App-NEU-80`, evaluating each replica's average `MemoryPercentage > 80` over one minute, every minute.
+
+The memory rule uses **Sev1 / Error**, matching the CPU rule. The CPU response plan's title filter does not match this rule. To investigate memory alerts automatically, create a separate response plan with **Title contains** `High-Memory-Container-App-NEU-80`, **Severity** Sev1 only, and **Review** mode, following Exercise 2.
 
 ### Step 6: Verify Alerts
 
 ```bash
 # List all alerts
 az monitor metrics alert list \
-  --resource-group $RESOURCE_GROUP \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
   --output table
 
 # Get detailed alert configuration
 az monitor metrics alert show \
-  --name "High-CPU-Container-App" \
-  --resource-group $RESOURCE_GROUP
+  --name "$CPU_ALERT_NAME" \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
+  --query '{name:name,enabled:enabled,severity:severity,window:windowSize,evaluation:evaluationFrequency,criteria:criteria}'
 ```
 
 ### Step 7: Test CPU Alert by Generating CPU Load
@@ -128,9 +125,9 @@ Now you'll trigger the CPU alert by using the Chaos Dashboard to simulate high C
 
 Wait 3-5 minutes for the alert to trigger. 
 
-The alert will fire when the average CPU usage exceeds 80% over a 1-minute window. The alert is evaluated every minute. It should trigger within 2-5 minutes of sustained high CPU.
+The alert will fire when a replica's average CPU usage exceeds 70% over a 1-minute window. The alert is evaluated every minute. Allow several minutes for metric ingestion and evaluation; trigger timing is not guaranteed.
 
-**Expected Result:** You should receive an email notification when the alert fires (if you configured an email in Step 1).
+**Expected Result:** The alert appears as **Fired**, with severity **Sev1**, in Azure Monitor. Email is sent only if the notification action group is attached to this rule.
 
 ### Step 8: Clear Alert by Stopping CPU Load
 
@@ -146,8 +143,8 @@ Once you've verified the alert fired, disable the chaos fault to clear the alert
 ```bash
 # View alert history
 az monitor metrics alert show \
-  --name "High-CPU-Container-App" \
-  --resource-group $RESOURCE_GROUP \
+  --name "$CPU_ALERT_NAME" \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
   --query "{name:name, enabled:enabled, description:description, condition:criteria}" \
   --output json | jq
 ```
@@ -167,9 +164,9 @@ Now you'll trigger the Memory alert by using the Chaos Dashboard to simulate a m
 
 Wait 2-4 minutes for the alert to trigger. 
 
-The alert will fire when the memory utilization exceeds 80% over a 1-minute window. The alert is evaluated every minute. It should trigger within 2-4 minutes of sustained high memory utilization.
+The alert will fire when a replica's average memory utilization exceeds 80% over a 1-minute window. The alert is evaluated every minute. Allow several minutes for metric ingestion and evaluation; trigger timing is not guaranteed.
 
-**Expected Result:** You should receive an email notification when the alert fires (if you configured an email in Step 1).
+**Expected Result:** The alert appears as **Fired**, with severity **Sev1**, in Azure Monitor. Email is sent only if the notification action group is attached to this rule.
 
 ### Step 8: Clear Alert by Stopping Memory Leak
 
@@ -185,8 +182,8 @@ Once you've verified the alert fired, disable the chaos fault to clear the alert
 ```bash
 # View alert history
 az monitor metrics alert show \
-  --name "High-Memory-Container-App" \
-  --resource-group $RESOURCE_GROUP \
+  --name "$MEMORY_ALERT_NAME" \
+  --resource-group "${APPS_RESOURCE_GROUP:-$RESOURCE_GROUP}" \
   --query "{name:name, enabled:enabled, description:description, condition:criteria}" \
   --output json | jq
 ```
@@ -218,29 +215,22 @@ When an Azure Monitor alert fires, the SRE Agent can automatically:
 
 Navigate to the SRE Agent incident management configuration.
 
-**Note:** Azure SRE Agent is managed through the Azure Portal. There are no Azure CLI commands for SRE Agent at this time.
+Use the Azure SRE Agent portal to select an exact Azure Monitor severity. Do not substitute a generic "high" priority preset: it can represent multiple incident priorities rather than exactly Sev1.
 
 **In the Azure Portal:**
 
 1. Search for and select **Azure SRE Agent**
 2. Select your agent (created in Part 2, should be in resource group `${BASE_NAME}-sre-agent-rg`)
-3. Select the **Incident management** tab
+3. Go to **Incidents** > **Triggers & response plans** (called **Incident management** in older portal versions).
+4. Verify **Azure Monitor connected**. If needed, choose **Connect an incident platform**, select **Azure Monitor**, and include the subscription containing the CPU alert.
+5. Verify the agent's managed identity has monitoring access to the subscription, and access to both the original infrastructure and regional application resource groups for investigation.
 
 
-### Step 2: Review Default Incident Response Plan
+### Step 2: Review Existing Incident Response Plans
 
-Azure SRE Agent automatically includes a default incident response plan that:
-- Connects to Azure Monitor alerts (already configured)
-- Processes all low-priority incidents
-- Runs in **Review mode** (requires human approval before taking actions)
+Inspect existing plans before creating a new one. Do not assume a default plan exists or that its filters and autonomy settings are appropriate.
 
-**View the default plan:**
-
-In the portal, you should see:
-- **Incident platform**: Azure Monitor alerts
-- **Default response plan**: Enabled
-- **Autonomy level**: Review mode
-- **Filters**: All impacted services, Low priority
+Check for a quickstart or catch-all plan that could also match this CPU alert. Review and, when appropriate, disable that overlapping plan to avoid duplicate investigations or an unintended autonomous response. Do not delete unrelated plans.
 
 ### Step 3: Create a Custom Response Plan for High-CPU Incidents
 
@@ -248,23 +238,40 @@ Create a specialized incident response plan specifically for CPU-related issues.
 
 **In the Azure Portal:**
 
-1. In the **Incident management** tab, select **Create response plan**
+1. In **Incidents** > **Triggers & response plans**, select **Create a response plan**
 2. Configure the plan with the following settings:
 
 **Plan Details:**
-- **Incident response plan name**: `High-CPU-Response-Plan`
+- **Incident response plan name**: `High-CPU-NEU-Sev1-Investigation`
 
 **Choose filter parameters** (Step 1 of wizard):
-- **Severity**: Sev2
-- **Title contains**: `CPU` (to match your "High-CPU-Container-App" alert)
+- **Severity**: **Sev1 / Error only**. Deselect every other severity.
+- **Title contains**: `High-CPU-Container-App-NEU-70` (the complete alert rule name).
+- **Title does not contain**: Leave empty unless an exclusion is required.
+- **Response subagent**: Select the available general investigation agent, or an existing Container Apps investigator with access to the application's resources and telemetry.
 
 **Agent autonomy level**
-- **Review (default**)
+- Explicitly select **Review**. Do not assume this is the default: some versions default to Autonomous.
+- Enable the response plan (status **On**).
 
+The title and severity criteria must both match: **title contains the rule name AND severity equals Sev1**. Title matching is against the alert title/rule name, not merely its description. A Sev2 alert with the same title, or a Sev1 alert with an unrelated title, must not start this plan.
 
-```
+Use the following investigation guide in the selected response subagent's instructions or the plan's custom instructions, if available:
 
-Click **Create response plan** to save your configuration.
+> Investigate the fired High-CPU-Container-App-NEU-70 alert on the North Europe Container App. Confirm the affected replica, CPU percentage and allocation, request traffic, scaling behavior, recent revisions/deployments, and application/system logs in the app-local North Europe Log Analytics workspace and Application Insights component. Check for an intentionally enabled CPU chaos fault, but do not assume it is the cause. Correlate with the shared APIM and private PostgreSQL dependencies when needed. Report evidence, likely root cause, and recommended next steps. Require approval before changing resources, scaling, restarting, changing credentials, or disabling a fault.
+
+Select **Next** to preview matching incidents, then **Create**. An empty preview before the rule has fired is expected; it is not proof that the plan matches. Verify the saved plan shows **On**, **Review**, the exact title filter, and only **Sev1**. See [Microsoft's incident response tutorial](https://learn.microsoft.com/azure/sre-agent/automate-incidents).
+
+Create the memory response plan separately:
+
+| Setting | CPU plan | Memory plan |
+| --- | --- | --- |
+| Name | `High-CPU-NEU-Sev1-Investigation` | `High-Memory-NEU-Sev1-Investigation` |
+| Title contains | `High-CPU-Container-App-NEU-70` | `High-Memory-Container-App-NEU-80` |
+| Severity | Sev1 only | Sev1 only |
+| Mode / status | Review / On | Review / On |
+
+For the memory investigation, examine working set versus allocated memory, replica restarts/OOM events, scaling, recent changes and the memory-leak chaos fault. Require approval before remediation. These portal steps are intentionally explicit: the available generic "high" API preset can include multiple priorities and is not an exact Sev1 filter.
 
 ### Step 7: Trigger a Real Incident
 
@@ -290,11 +297,13 @@ Once the alert fires, Azure SRE Agent will automatically process the incident:
 3. Look for a new conversation thread created automatically
 
 The agent should:
-- Display the incident details (Alert: High-CPU-Container-App)
+- Display the incident details (Alert: High-CPU-Container-App-NEU-70, severity: Sev1)
 - Show its diagnostic analysis
 - Provide CPU metrics and trends
 - Identify the chaos fault as the root cause
 - Suggest disabling the CPU Spike fault as remediation
+
+Verify the Azure Monitor alert instance is **Fired**, the SRE Agent incident identifies the intended response plan, and a new investigation thread is actually created. Creating a rule/plan or testing an action-group notification is not an end-to-end trigger test. The Azure Monitor scanner normally checks every minute, but ingestion and investigation may take longer. If no investigation starts, check the exact title/severity filters, plan status, overlapping plans, Azure Monitor connection, and managed-identity permissions before generating more load.
 
 **Review the agent's analysis:**
 
@@ -340,6 +349,22 @@ In the chat interface, review:
 - **Review mode** provides safety by requiring human approval for actions
 - **Autonomous mode** enables full automation for well-understood incident patterns
 - **Testing** allows you to validate response plans before deploying to production
+
+## Exercise 3: Schedule a Daily Health Check
+
+In the SRE Agent's **Automation** area, create a scheduled task. Choose a daily execution time and explicitly verify the displayed time zone. Use **Daily Application Health Check** as the title (append the application region if desired). Replace the placeholders below with your actual base name and resource groups before saving the task details:
+
+> Perform a daily, read-only health check of `<base-name>-dev-api` in `<app-resource-group>`. Include its Container Apps environment, app-local Log Analytics and Application Insights, plus shared APIM and private PostgreSQL in `<infrastructure-resource-group>`.
+>
+> Check environment provisioning, active revisions, replica availability, restarts and scaling failures. Test `/health` and `/health/ready` with bounded timeouts. Verify authenticated APIM routing without printing credentials.
+>
+> Review the last 24 hours of per-replica CPU and memory. Highlight one-minute CPU averages above 70% or memory averages above 80%. Review active and resolved alerts, prioritizing Sev0 and Sev1. Inspect console/system logs and Application Insights for recurring exceptions, HTTP 5xx, latency and database failures. Verify fresh telemetry reaches the app-local workspace. Check private networking, DNS, PostgreSQL state and recent deployments/configuration changes.
+>
+> Report Healthy, Degraded, Unhealthy or Unknown, the UTC reporting window, component status, evidence with timestamps/resource links, and recommended next actions. Distinguish missing permissions/data and low traffic from confirmed failures; never mark an unsupported check healthy.
+>
+> Do not restart, scale, deploy, start stopped resources, change credentials, enable chaos faults or modify resources. Report stopped resources and request approval for remediation.
+
+Select Review mode where offered. Preview/run the read-only task once and verify it can access both resource groups and the correct monitoring workspace. Save the daily schedule only after reviewing the report. An enabled schedule is not evidence that checks succeeded; verify its next run and report, including reporting gaps.
 
 ### Best Practices for Production
 

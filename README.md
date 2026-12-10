@@ -72,3 +72,23 @@ Ready to master the Azure SRE Agent? Follow the workshop exercises in order:
 4. TODO: Root Cause Analysis and git integration
 
 Each exercise builds on the previous one and includes hands-on scenarios for practicing real-world SRE Agent skills.
+
+### Repeatable setup
+
+- Start with [Part 1](exercises/part1-setup.md) in Bash. North Europe is the suggested starting region; no region/SKU listing guarantees live capacity.
+- Use one password-manager-backed PostgreSQL password across deployment phases; prompts and credential helpers do not print or persist it.
+- If another app region is needed, the regional fallback creates non-overlapping networking, bidirectional peering, private DNS links, and app-local monitoring while retaining shared infrastructure. APIM cutover is explicit.
+- [Part 3](exercises/part3-incident-response.md) deploys the [CPU/memory alert template](infra/alerts.bicep): CPU >70% and memory >80%, Sev1, per replica. It also documents exact-severity Review-mode SRE response plans and the daily read-only health-check automation.
+- [retry.sh](retry.sh) optionally retries a failed empty environment, with explicit cleanup consent. It must not be pointed at the fallback app group.
+
+Setup, updates and tests do not promise Azure capacity. Validate `/health/ready`, actual telemetry ingestion, alert firing and investigation routing before declaring the workshop ready.
+
+### Local validation
+
+Run `python3 -m unittest discover -s tests -v`. Tests use synthetic credentials and mocked Azure/load-generator commands, not live deployments or load. Bicep contract tests require `az bicep` to be installed; build all entry points with:
+
+```bash
+for template in infra/*.bicep; do
+  az bicep build --file "$template" --stdout > /dev/null || break
+done
+```

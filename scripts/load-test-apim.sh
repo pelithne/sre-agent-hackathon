@@ -17,12 +17,29 @@ while [[ $# -gt 0 ]]; do
             VERBOSE=true
             shift
             ;;
+        --duration)
+            if [[ $# -lt 2 ]]; then
+                echo "[ERROR] --duration requires a positive number of seconds" >&2
+                exit 1
+            fi
+            DURATION=$2
+            shift 2
+            ;;
+        -*)
+            echo "[ERROR] Unknown option: $1" >&2
+            exit 1
+            ;;
         *)
             DURATION=$1
             shift
             ;;
     esac
 done
+
+if [[ ! "$DURATION" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[ERROR] Duration must be a positive whole number of seconds" >&2
+    exit 1
+fi
 
 # Use APIM_GATEWAY_URL if available, otherwise fall back to APIM_URL
 if [ -z "$APIM_URL" ]; then
@@ -37,6 +54,11 @@ fi
 # Configuration
 RPS=${RPS:-10}             # Requests per second (workshop-appropriate load)
 WORKERS=${WORKERS:-5}      # Number of concurrent workers
+
+if [[ ! "$RPS" =~ ^[1-9][0-9]*$ || ! "$WORKERS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[ERROR] RPS and WORKERS must be positive whole numbers" >&2
+    exit 1
+fi
 
 # Colors for output
 RED='\033[0;31m'
@@ -65,14 +87,15 @@ if [ -z "$APIM_URL" ]; then
     echo ""
     echo "Options:"
     echo "  -v, --verbose    Show detailed output for each request type"
+    echo "  --duration N     Run for N seconds (default: 900)"
     echo ""
     echo "Environment variables:"
     echo "  APIM_GATEWAY_URL - APIM gateway URL (required, from workshop-env.sh)"
     echo "  APIM_URL         - Alternative to APIM_GATEWAY_URL"
     echo "  SUBSCRIPTION_KEY - APIM subscription key (required, from workshop-env.sh)"
     echo "  APIM_KEY         - Alternative to SUBSCRIPTION_KEY"
-    echo "  RPS              - Requests per second (default: 3)"
-    echo "  WORKERS          - Number of concurrent workers (default: 2)"
+    echo "  RPS              - Base request rate (default: 10; hey rate is per worker)"
+    echo "  WORKERS          - Base worker count (default: 5)"
     echo ""
     echo "Examples:"
     echo "  source scripts/workshop-env.sh              # Load workshop variables"
@@ -85,19 +108,21 @@ fi
 
 if [ -z "$APIM_KEY" ]; then
     print_error "SUBSCRIPTION_KEY or APIM_KEY environment variable is required"
+    echo "If the key is already set in your terminal, run: export SUBSCRIPTION_KEY APIM_KEY"
     echo ""
     echo "Usage: ./load-test-apim.sh [OPTIONS] [DURATION_IN_SECONDS]"
     echo ""
     echo "Options:"
     echo "  -v, --verbose    Show detailed output for each request type"
+    echo "  --duration N     Run for N seconds (default: 900)"
     echo ""
     echo "Environment variables:"
     echo "  APIM_GATEWAY_URL - APIM gateway URL (required, from workshop-env.sh)"
     echo "  APIM_URL         - Alternative to APIM_GATEWAY_URL"
     echo "  SUBSCRIPTION_KEY - APIM subscription key (required, from workshop-env.sh)"
     echo "  APIM_KEY         - Alternative to SUBSCRIPTION_KEY"
-    echo "  RPS              - Requests per second (default: 3)"
-    echo "  WORKERS          - Number of concurrent workers (default: 2)"
+    echo "  RPS              - Base request rate (default: 10; hey rate is per worker)"
+    echo "  WORKERS          - Base worker count (default: 5)"
     echo ""
     echo "Examples:"
     echo "  source scripts/workshop-env.sh              # Load workshop variables"
@@ -142,6 +167,19 @@ if ! command -v hey &> /dev/null; then
 fi
 
 HEY_CMD="hey"
+RESULTS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/loadtest-apim.XXXXXX")
+worker_pids=()
+stop_workers() {
+    local pid
+    for pid in "${worker_pids[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+        fi
+    done
+    wait || true
+}
+trap 'stop_workers; exit 130' INT
+trap 'stop_workers; exit 143' TERM
 print_info "Using 'hey' for load testing"
 
 # Common headers for APIM
@@ -167,36 +205,44 @@ $HEY_CMD -z ${DURATION}s -q $POST_QPS -c $((WORKERS * 4 / 10 + 1)) \
     -m POST \
     -H "Content-Type: application/json" \
     -H "$APIM_HEADER" \
-    -d '{"name":"LoadTest Item","quantity":100}' \
-    "$APIM_URL/items" > /tmp/loadtest-apim-post.txt &
+    -d '{"name":"LoadTest Item","price":1.0,"quantity":100}' \
+    "$APIM_URL/items" > "$RESULTS_DIR/post.txt" &
 POST_PID=$!
+worker_pids+=("$POST_PID")
 
 print_info "Running GET list requests (30% of load)..."
 $HEY_CMD -z ${DURATION}s -q $GET_LIST_QPS -c $((WORKERS * 3 / 10 + 1)) \
     -m GET \
     -H "$APIM_HEADER" \
-    "$APIM_URL/items" > /tmp/loadtest-apim-get-list.txt &
+    "$APIM_URL/items" > "$RESULTS_DIR/get-list.txt" &
 GET_LIST_PID=$!
+worker_pids+=("$GET_LIST_PID")
 
 print_info "Running GET item requests (20% of load)..."
 $HEY_CMD -z ${DURATION}s -q $GET_ITEM_QPS -c $((WORKERS * 2 / 10 + 1)) \
     -m GET \
     -H "$APIM_HEADER" \
-    "$APIM_URL/items/1" > /tmp/loadtest-apim-get-item.txt &
+    "$APIM_URL/items/1" > "$RESULTS_DIR/get-item.txt" &
 GET_ITEM_PID=$!
+worker_pids+=("$GET_ITEM_PID")
 
 print_info "Running DELETE requests (10% of load)..."
 $HEY_CMD -z ${DURATION}s -q $DELETE_QPS -c $((WORKERS * 1 / 10 + 1)) \
     -m DELETE \
     -H "$APIM_HEADER" \
-    "$APIM_URL/items/999" > /tmp/loadtest-apim-delete.txt &
+    "$APIM_URL/items/999" > "$RESULTS_DIR/delete.txt" &
 DELETE_PID=$!
+worker_pids+=("$DELETE_PID")
 
 # Wait for all processes
-wait $POST_PID
-wait $GET_LIST_PID
-wait $GET_ITEM_PID
-wait $DELETE_PID
+failed=0
+for pid in "${worker_pids[@]}"; do
+    wait "$pid" || failed=1
+done
+if [[ "$failed" -ne 0 ]]; then
+    print_error "A load generator failed; inspect results in $RESULTS_DIR"
+    exit 1
+fi
 
 print_info "Traffic simulation completed"
 echo ""
@@ -205,55 +251,50 @@ if [ "$VERBOSE" = true ]; then
     echo "==================================================================="
     echo "POST (40%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-post.txt
+    cat "$RESULTS_DIR/post.txt"
     echo ""
     echo "==================================================================="
     echo "GET List (30%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-get-list.txt
+    cat "$RESULTS_DIR/get-list.txt"
     echo ""
     echo "==================================================================="
     echo "GET Item (20%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-get-item.txt
+    cat "$RESULTS_DIR/get-item.txt"
     echo ""
     echo "==================================================================="
     echo "DELETE (10%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-delete.txt
+    cat "$RESULTS_DIR/delete.txt"
 else
     # Summary mode - show condensed output
     echo "==================================================================="
     echo "POST (40%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-post.txt | grep -A 6 "^Summary:" | head -7
-    cat /tmp/loadtest-apim-post.txt | grep -A 10 "^Status code distribution:"
+    grep -A 6 "^Summary:" "$RESULTS_DIR/post.txt"
+    grep -A 10 "^Status code distribution:" "$RESULTS_DIR/post.txt"
     echo ""
     echo "==================================================================="
     echo "GET List (30%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-get-list.txt | grep -A 6 "^Summary:" | head -7
-    cat /tmp/loadtest-apim-get-list.txt | grep -A 10 "^Status code distribution:"
+    grep -A 6 "^Summary:" "$RESULTS_DIR/get-list.txt"
+    grep -A 10 "^Status code distribution:" "$RESULTS_DIR/get-list.txt"
     echo ""
     echo "==================================================================="
     echo "GET Item (20%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-get-item.txt | grep -A 6 "^Summary:" | head -7
-    cat /tmp/loadtest-apim-get-item.txt | grep -A 10 "^Status code distribution:"
+    grep -A 6 "^Summary:" "$RESULTS_DIR/get-item.txt"
+    grep -A 10 "^Status code distribution:" "$RESULTS_DIR/get-item.txt"
     echo ""
     echo "==================================================================="
     echo "DELETE (10%):"
     echo "==================================================================="
-    cat /tmp/loadtest-apim-delete.txt | grep -A 6 "^Summary:" | head -7
-    cat /tmp/loadtest-apim-delete.txt | grep -A 10 "^Status code distribution:"
+    grep -A 6 "^Summary:" "$RESULTS_DIR/delete.txt"
+    grep -A 10 "^Status code distribution:" "$RESULTS_DIR/delete.txt"
 fi
 
 echo ""
 print_info "Load testing complete!"
-print_info "Results saved to /tmp/loadtest-apim-*.txt"
-print_info ""
-print_info "Full results can be viewed with:"
-echo "  cat /tmp/loadtest-apim-post.txt"
-echo "  cat /tmp/loadtest-apim-get-list.txt"
-echo "  cat /tmp/loadtest-apim-get-item.txt"
-echo "  cat /tmp/loadtest-apim-delete.txt"
+print_info "Results saved to $RESULTS_DIR"
+print_warn "Inspect HTTP status codes: GET item/DELETE may return 404 for nonexistent IDs; repeated POSTs create workshop data."

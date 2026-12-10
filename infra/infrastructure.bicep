@@ -34,6 +34,12 @@ param baseName string = 'sreagent'
 @minLength(1)
 param postgresAdminUsername string = 'sqladmin'
 
+@description('PostgreSQL compute size; supported sizes do not guarantee live capacity')
+param postgresSkuName string = 'Standard_D2ds_v5'
+
+@description('Compute tier matching postgresSkuName')
+param postgresTier 'Burstable' | 'GeneralPurpose' | 'MemoryOptimized' = 'GeneralPurpose'
+
 @description('Administrator password for PostgreSQL')
 @secure()
 @minLength(12)
@@ -72,7 +78,8 @@ var databaseConfig = {
   adminUsername: postgresAdminUsername
   adminPassword: postgresAdminPassword
   databaseName: 'workshopdb'
-  sku: 'Standard_B2s'
+  sku: postgresSkuName
+  tier: postgresTier
   storageSizeGB: 32
   backupRetentionDays: 7
   highAvailability: 'Disabled'
@@ -200,9 +207,11 @@ output postgresAdminUsername string = database.outputs.postgresAdminUsername
 output logAnalyticsCustomerId string = monitoring.outputs.logAnalyticsCustomerId
 
 @description('Log Analytics Shared Key (for Phase 2)')
+@secure()
 output logAnalyticsSharedKey string = monitoring.outputs.logAnalyticsSharedKey
 
 @description('Application Insights Connection String (for Phase 2)')
+@secure()
 output appInsightsConnectionString string = monitoring.outputs.appInsightsConnectionString
 
 @description('Application Insights ID (for Phase 2)')

@@ -51,7 +51,7 @@ resource postgresServer 'Microsoft.DBforPostgreSQL/flexibleServers@2022-12-01' =
   tags: tags
   sku: {
     name: databaseConfig.sku
-    tier: 'Burstable'
+    tier: databaseConfig.tier
   }
   properties: {
     administratorLogin: databaseConfig.adminUsername

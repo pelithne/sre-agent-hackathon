@@ -1,150 +1,88 @@
 #!/bin/bash
-# Workshop Environment Variable Management Helper
-# This script provides functions to set and persist environment variables for the workshop
+# Source in Bash or zsh. Persist configuration, but keep credentials shell-local.
 
-# Configuration
-WORKSHOP_ENV_FILE="$HOME/.workshop-env"
+: "${WORKSHOP_ENV_FILE:=$HOME/.workshop-env}"
 
-# Function to set and persist an environment variable
+workshop_is_secret() {
+    [[ "$1" == *PASSWORD* || "$1" == *SECRET* || "$1" == *KEY* || "$1" == *CONNECTION_STRING* ]]
+}
+
 set_var() {
-    local var_name="$1"
-    local var_value="$2"
-    
-    if [ -z "$var_name" ] || [ -z "$var_value" ]; then
-        echo "Usage: set_var VAR_NAME VAR_VALUE"
+    local var_name="$1" var_value="$2" temporary
+    if [[ ! "$var_name" =~ ^[A-Z_][A-Z0-9_]*$ || -z "$var_value" ]]; then
+        printf 'Usage: set_var UPPERCASE_VARIABLE non-empty-value\n' >&2
         return 1
     fi
-    
-    # Set the variable in current session
-    export "$var_name"="$var_value"
-    
-    # Create or update the workshop environment file
-    touch "$WORKSHOP_ENV_FILE"
-    
-    # Remove any existing entry for this variable
-    if grep -q "^export $var_name=" "$WORKSHOP_ENV_FILE" 2>/dev/null; then
-        # Use a temporary file for cross-platform compatibility
-        grep -v "^export $var_name=" "$WORKSHOP_ENV_FILE" > "${WORKSHOP_ENV_FILE}.tmp"
-        mv "${WORKSHOP_ENV_FILE}.tmp" "$WORKSHOP_ENV_FILE"
+    export "$var_name=$var_value"
+    temporary=$(mktemp "${WORKSHOP_ENV_FILE}.XXXXXX") || return 1
+    if [[ -f "$WORKSHOP_ENV_FILE" ]]; then
+        # awk also succeeds when the removed entry was the only line.
+        awk -v prefix="export $var_name=" 'index($0, prefix) != 1' "$WORKSHOP_ENV_FILE" > "$temporary" || {
+            rm -- "$temporary"
+            return 1
+        }
     fi
-    
-    # Add the new value
-    echo "export $var_name=\"$var_value\"" >> "$WORKSHOP_ENV_FILE"
-    
-    echo "✓ Set $var_name and saved to $WORKSHOP_ENV_FILE"
-}
-
-# Function to load workshop environment variables
-load_vars() {
-    if [ -f "$WORKSHOP_ENV_FILE" ]; then
-        echo "Loading workshop environment variables from $WORKSHOP_ENV_FILE..."
-        source "$WORKSHOP_ENV_FILE"
-        echo "✓ Environment variables loaded"
-        
-        # Display current variables
-        echo ""
-        echo "Current workshop variables:"
-        grep "^export " "$WORKSHOP_ENV_FILE" | sed 's/^export /  /' | sed 's/=/ = /'
+    if ! workshop_is_secret "$var_name"; then
+        printf 'export %s=%q\n' "$var_name" "$var_value" >> "$temporary"
+    fi
+    chmod 600 "$temporary" && mv -- "$temporary" "$WORKSHOP_ENV_FILE" || {
+        rm -f -- "$temporary"
+        return 1
+    }
+    if workshop_is_secret "$var_name"; then
+        printf '%s exported for this shell only; not saved.\n' "$var_name"
     else
-        echo "No workshop environment file found at $WORKSHOP_ENV_FILE"
-        echo "Run the setup steps to create environment variables."
+        printf '%s exported and saved.\n' "$var_name"
     fi
 }
 
-# Function to show current workshop variables
 show_vars() {
-    if [ -f "$WORKSHOP_ENV_FILE" ]; then
-        echo "Workshop environment variables:"
-        grep "^export " "$WORKSHOP_ENV_FILE" | sed 's/^export /  /' | sed 's/=/ = /'
-    else
-        echo "No workshop environment file found."
-    fi
-}
-
-# Function to clear workshop variables
-clear_vars() {
-    if [ -f "$WORKSHOP_ENV_FILE" ]; then
-        echo "Clearing workshop environment variables..."
-        rm "$WORKSHOP_ENV_FILE"
-        echo "✓ Workshop environment variables cleared"
-        echo "Note: Variables in current shell session are still set. Start a new shell or run 'source ~/.bashrc' to clear them completely."
-    else
-        echo "No workshop environment file found."
-    fi
-}
-
-# Function to verify required variables are set
-verify_vars() {
-    local required_vars=("BASE_NAME" "RESOURCE_GROUP" "APIM_GATEWAY_URL" "SUBSCRIPTION_KEY" "CONTAINER_APP_ID")
-    local missing_vars=()
-    local invalid_vars=()
-    
-    echo "Verifying required workshop variables..."
-    
-    for var in "${required_vars[@]}"; do
-        local var_value=$(eval echo \$${var})
-        if [ -z "$var_value" ]; then
-            missing_vars+=("$var")
+    local line var_name
+    [[ -f "$WORKSHOP_ENV_FILE" ]] || return 0
+    while IFS= read -r line; do
+        [[ "$line" == export\ *=* ]] || continue
+        var_name=${line#export }
+        var_name=${var_name%%=*}
+        if workshop_is_secret "$var_name"; then
+            printf '%s = [redacted]\n' "$var_name"
         else
-            echo "✓ $var is set"
-            
-            # Validate APIM_GATEWAY_URL contains current BASE_NAME
-            if [ "$var" = "APIM_GATEWAY_URL" ] && [ -n "$BASE_NAME" ]; then
-                if [[ ! "$var_value" =~ $BASE_NAME ]]; then
-                    invalid_vars+=("$var (contains wrong BASE_NAME - expected: $BASE_NAME)")
-                fi
-            fi
+            printf '%s\n' "${line#export }"
+        fi
+    done < "$WORKSHOP_ENV_FILE"
+}
+
+load_vars() {
+    if [[ -f "$WORKSHOP_ENV_FILE" ]]; then
+        source "$WORKSHOP_ENV_FILE" || return 1
+        printf 'Workshop configuration loaded. Credentials are not displayed.\n'
+    else
+        printf 'No workshop configuration found; follow Part 1 setup.\n'
+    fi
+}
+
+verify_vars() {
+    local var_name value failed=0
+    if [[ $# -eq 0 ]]; then
+        set -- BASE_NAME RESOURCE_GROUP APIM_GATEWAY_URL SUBSCRIPTION_KEY
+    fi
+    for var_name in "$@"; do
+        value=$(printenv "$var_name")
+        if [[ -z "$value" ]]; then
+            printf 'Missing exported variable: %s\n' "$var_name" >&2
+            failed=1
         fi
     done
-    
-    if [ ${#missing_vars[@]} -gt 0 ] || [ ${#invalid_vars[@]} -gt 0 ]; then
-        echo ""
-        if [ ${#missing_vars[@]} -gt 0 ]; then
-            echo "❌ Missing required variables:"
-            for var in "${missing_vars[@]}"; do
-                echo "  - $var"
-            done
-        fi
-        if [ ${#invalid_vars[@]} -gt 0 ]; then
-            echo "❌ Invalid variables:"
-            for var in "${invalid_vars[@]}"; do
-                echo "  - $var"
-            done
-        fi
-        echo ""
-        echo "Please run the setup steps or source the workshop environment:"
-        echo "  source ~/.workshop-env"
-        return 1
-    else
-        echo ""
-        echo "✅ All required variables are set!"
-        return 0
-    fi
+    return "$failed"
 }
 
-# Auto-load if script is sourced
-if [ "${BASH_SOURCE[0]}" != "${0}" ]; then
-    # Script is being sourced, auto-load variables
-    load_vars
-fi
+clear_vars() {
+    rm -f -- "$WORKSHOP_ENV_FILE"
+    printf 'Saved configuration removed; current shell variables are unchanged.\n'
+}
 
-# If script is run directly, show help
-if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
-    echo "Workshop Environment Variable Helper"
-    echo ""
-    echo "Usage:"
-    echo "  Source this script to load functions and auto-load variables:"
-    echo "    source scripts/workshop-env.sh"
-    echo ""
-    echo "Available functions:"
-    echo "  set_var VAR_NAME VAR_VALUE           - Set and persist a variable"
-    echo "  load_vars                            - Load persisted variables"
-    echo "  show_vars                            - Show current persisted variables"
-    echo "  verify_vars                          - Check if required variables are set"
-    echo "  clear_vars                           - Clear all workshop variables"
-    echo ""
-    echo "Examples:"
-    echo "  set_var BASE_NAME \"srepk\""
-    echo "  set_var RESOURCE_GROUP \"srepk-workshop\""
-    echo "  verify_vars"
+if [[ -n "${ZSH_VERSION:-}" && "$ZSH_EVAL_CONTEXT" == *:file ]] ||
+   [[ -n "${BASH_VERSION:-}" && "${BASH_SOURCE[0]}" != "$0" ]]; then
+    load_vars
+else
+    printf 'Source this helper: source scripts/workshop-env.sh\n'
 fi

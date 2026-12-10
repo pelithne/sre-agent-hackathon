@@ -78,6 +78,7 @@ var databaseConfig = {
   adminPassword: postgresAdminPassword
   databaseName: 'workshopdb'
   sku: 'Standard_B1ms'
+  tier: 'Burstable'
   storageSizeGB: 32
   backupRetentionDays: 7
   highAvailability: 'Disabled'
@@ -236,6 +237,7 @@ output postgresDatabaseName string = database.outputs.postgresDatabaseName
 output appInsightsName string = monitoring.outputs.appInsightsName
 
 @description('Application Insights connection string')
+@secure()
 output appInsightsConnectionString string = monitoring.outputs.appInsightsConnectionString
 
 @description('Log Analytics workspace ID')
